@@ -144,6 +144,14 @@ out("-- help()")
 if has.help then
   local ok, r = pcall(p.help); out(ok and fmt(r, 4000) or ("ERROR " .. tostring(r)))
 end
+for page = 2, 3 do
+  if has.help then
+    local ok, r = pcall(p.help, page)
+    out("")
+    out("-- help(" .. page .. ")")
+    out(ok and fmt(r, 4000) or ("ERROR " .. tostring(r)))
+  end
+end
 out("")
 out("-- getDocs()")
 if has.getDocs then
