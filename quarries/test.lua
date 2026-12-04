@@ -2,25 +2,23 @@
 --
 -- Question: can a turtle bind a quarry to a land-mark area the way a player does?
 -- A player holds the quarry and RIGHT-CLICKS the land mark in front of him.
--- A turtle's place() is a simulated right-click, so we try exactly that.
+-- turtle.place() cannot do this (it only fills an empty cell), so we use the kinetic augment's use().
 --
 -- SETUP (do this by hand first)
---   1. Put a quarry in the turtle (any slot).
+--   1. Put a quarry in the turtle (any slot); kinetic augment on a turtle side.
 --   2. Set up your land marks as you normally would for the area you want
 --      (activate them the usual way).
 --   3. Stand the turtle FACING the land mark you would normally click.
 --
--- RUN:  quarry_bind_test            (= auto: if the mark is directly in front, step
---                                    back ONE block, then place the quarry in the
---                                    gap, right against the mark. Needs a free block
---                                    behind the turtle.)
---       quarry_bind_test use        (right-click the mark with the quarry through a Plethora
---                                    kinetic augment's use(); then optionally step back
---                                    and place. Needs the augment on the turtle.)
---       quarry_bind_test click      (right-click the mark itself; known to be
---                                    rejected: place() cannot target an occupied block)
---       quarry_bind_test place      (place the quarry on an EMPTY block in front,
---                                    next to a mark on an outside corner)
+-- RUN:  quarry_bind_test            (= use: right-click the mark in front with the
+--                                    quarry held, through the Plethora kinetic
+--                                    augment's use(). This is the BIND step. It
+--                                    does NOT move or place anything unless you
+--                                    answer y to the second prompt afterwards.)
+--       quarry_bind_test auto       (NO right-click: step back one block and place
+--                                    the quarry. Placement only, no bind.)
+--       quarry_bind_test click      (turtle.place() on the mark: known to be rejected)
+--       quarry_bind_test place      (place on an EMPTY block in front)
 --       quarry_bind_test activate   (right-click an unactivated mark with a
 --                                    non-quarry item: can a turtle activate marks?)
 --
@@ -32,7 +30,7 @@
 --     (not the default size)?
 
 ---------------------------------------------------------------- CONFIG
-local MODE         = ({ ... })[1] or "auto"
+local MODE         = ({ ... })[1] or "use"
 local ACTIVATE_ITEM = nil   -- item name substring to click with in 'activate' mode
                             -- (nil = use the first non-quarry item the turtle holds)
 local WIDTH        = (term and term.getSize and term.getSize()) or 39
