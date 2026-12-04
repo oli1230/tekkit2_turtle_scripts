@@ -10,7 +10,12 @@
 --      (activate them the usual way).
 --   3. Stand the turtle FACING the land mark you would normally click.
 --
--- RUN:  quarry_bind_test            (= click: right-click the mark with the quarry)
+-- RUN:  quarry_bind_test            (= auto: if the mark is directly in front, step
+--                                    back ONE block, then place the quarry in the
+--                                    gap, right against the mark. Needs a free block
+--                                    behind the turtle.)
+--       quarry_bind_test click      (right-click the mark itself; known to be
+--                                    rejected: place() cannot target an occupied block)
 --       quarry_bind_test place      (place the quarry on an EMPTY block in front,
 --                                    next to a mark on an outside corner)
 --       quarry_bind_test activate   (right-click an unactivated mark with a
@@ -24,7 +29,7 @@
 --     (not the default size)?
 
 ---------------------------------------------------------------- CONFIG
-local MODE         = ({ ... })[1] or "click"
+local MODE         = ({ ... })[1] or "auto"
 local ACTIVATE_ITEM = nil   -- item name substring to click with in 'activate' mode
                             -- (nil = use the first non-quarry item the turtle holds)
 local WIDTH        = (term and term.getSize and term.getSize()) or 39
@@ -126,7 +131,42 @@ end
 local beforeOk, beforeInfo = describeFront("front before")
 listFrontMethods()
 
-if MODE == "place" then
+local function placeAndReport()
+  turtle.select(qslot)
+  local ok, reason = turtle.place()
+  out("turtle.place() -> " .. tostring(ok) .. (reason and (" : " .. tostring(reason)) or ""))
+  sleep(2)
+  describeFront("front after")
+  out("peripherals now: " .. peripheralFront())
+  out("quarry left in slot: " .. turtle.getItemCount(qslot))
+  if not ok then return done("PLACE_FAILED - see reason above") end
+  out("")
+  out("NOW LOOK AT THE WORLD:")
+  out(" - did the other land marks pop off?")
+  out(" - striped laser lines around the area?")
+  out(" - power it: is the frame the marked size?")
+  return done("PLACED - tell me what you see")
+end
+
+if MODE == "auto" then
+  if beforeOk then
+    local name = tostring(beforeInfo and beforeInfo.name or ""):lower()
+    if not name:find("marker", 1, true) then
+      return done("FRONT_NOT_MARK - the block in front is " .. name .. ", expected a land mark")
+    end
+    if not ask("Step back 1 block, then place the quarry in the gap?") then return done("CANCELLED") end
+    local moved, why = turtle.back()
+    out("turtle.back() -> " .. tostring(moved) .. (why and (" : " .. tostring(why)) or ""))
+    if not moved then return done("CANNOT_STEP_BACK - free the block behind the turtle") end
+    local nowOk, nowInfo = describeFront("front now (should be empty)")
+    if nowOk then return done("FRONT_NOT_EMPTY_AFTER_STEP - unexpected block in the gap") end
+    return placeAndReport()
+  else
+    if not ask("Front is empty. Place the quarry in front now?") then return done("CANCELLED") end
+    return placeAndReport()
+  end
+
+elseif MODE == "place" then
   if beforeOk then return done("FRONT_NOT_EMPTY - the block in front must be empty (an outside corner next to a land mark)") end
   if not ask("Place the quarry in front now?") then return done("CANCELLED") end
   turtle.select(qslot)
