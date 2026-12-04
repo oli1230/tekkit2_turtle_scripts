@@ -1,19 +1,19 @@
--- request_probe.lua  v3  (run on a TURTLE next to a Request Logistics Pipe)
+-- request_probe.lua  v4  (run on a TURTLE next to a Request Logistics Pipe)
 --
--- What we know so far:
---   * the turtle can wrap the pipe (LogisticsPipes:Request)
---   * getAvailableItems() returns "Pair" objects:
---         entry.getValue1() = ItemIdentifier object, entry.getValue2() = count
---   * makeRequest accepts (ItemIdentifier, Double[, Boolean]) or an ItemIdentifierStack
---   * earlier attempts all failed with "No such method"
--- This version:
---   1. reads item names through the identifier (getValue1().getIdName() etc.)
---   2. prints what the identifier object can do
---   3. tests whether the pipe accepts an identifier passed back to it, using the
---      harmless getItemAmount(identifier) call
---   4. then tries makeRequest(identifier, n) and watches the turtle inventory
+-- v3 showed the pipe REJECTS identifier objects handed back from
+-- getAvailableItems() ("No such method getItemAmount(ItemIdentifier)").
+-- Logistics Pipes' maintainer describes a different route: ask the pipe for an
+-- ItemIdentifier *builder*, set the item id (+ damage) on it, call build(), and
+-- pass THAT object to makeRequest / getItemAmount.
+-- Your pipe has getLP(); this probe looks for the builder there and on the pipe.
 --
--- Run with NO arguments:  request_probe      (or: request_probe iron 8)
+-- Steps:
+--   1. find the item (exact name preferred) and read its id/damage/name
+--   2. find a "builder" function and show what the builder can do
+--   3. try building an identifier several ways; verify each with the read-only
+--      getItemAmount(), then makeRequest(identifier, n) and watch the inventory
+--
+-- Run with NO arguments:  request_probe      (or: request_probe coal 8)
 -- Output wraps to the terminal width; full copy in request_probe_output.txt
 
 ---------------------------------------------------------------- CONFIG
@@ -76,28 +76,26 @@ local function waitForItems(before, seconds)
   until os.clock() - t0 >= seconds
 end
 
-local function call0(obj, key)
-  if type(obj) ~= "table" or type(obj[key]) ~= "function" then return false, "no " .. key end
-  local ok, r = pcall(obj[key])
-  if not ok then ok, r = pcall(obj[key], obj) end
+local function call0(obj, key, ...)
+  if type(obj) ~= "table" or type(obj[key]) ~= "function" then return false, "no " .. tostring(key) end
+  local ok, r = pcall(obj[key], ...)
+  if not ok then ok, r = pcall(obj[key], obj, ...) end   -- some wrappers want self
   return ok, r
 end
 
-local function safeGetters(obj)
+local function funcKeys(obj)
   local names = {}
-  if type(obj) ~= "table" then return names end
-  for k, v in pairs(obj) do
-    if type(v) == "function" and type(k) == "string" then
-      local l = k:lower()
-      if l:sub(1, 3) == "get" or l:sub(1, 2) == "is" or l:sub(1, 3) == "has" then names[#names + 1] = k end
+  if type(obj) == "table" then
+    for k, v in pairs(obj) do
+      if type(v) == "function" and type(k) == "string" then names[#names + 1] = k end
     end
   end
   table.sort(names)
   return names
 end
 
----------------------------------------------------------------- 1. the pipe
-out("== request_probe v3  wanted=" .. WANTED .. "  n=" .. AMOUNT)
+---------------------------------------------------------------- 1. pipe + item
+out("== request_probe v4  wanted=" .. WANTED .. "  n=" .. AMOUNT)
 local side = FORCE_SIDE
 if not side then
   for _, s in ipairs({ "front", "back", "left", "right", "top", "bottom" }) do
@@ -109,7 +107,6 @@ if not side then return finish("NO_PERIPHERAL", "no Logistics Pipes peripheral n
 local p = peripheral.wrap(side)
 out("pipe on side: " .. side)
 
----------------------------------------------------------------- 2. items
 local ok, list = pcall(p.getAvailableItems)
 if not ok or type(list) ~= "table" then return finish("NO_ITEMS", "getAvailableItems -> " .. fmt(list)) end
 local entries = {}
@@ -117,104 +114,149 @@ for _, v in pairs(list) do entries[#entries + 1] = v end
 out("entries: " .. #entries)
 if #entries == 0 then return finish("NO_ITEMS", "network reports no items (power? provider?)") end
 
-local function idOf(e) local o, r = call0(e, "getValue1"); return o and r or nil end
-local function countOf(e) local o, r = call0(e, "getValue2"); return o and r or nil end
-
-local id1 = idOf(entries[1])
-if type(id1) ~= "table" then
-  return finish("UNEXPECTED_SHAPE", "entry.getValue1() is " .. type(id1) .. ", expected an object. fields: " .. fmt(entries[1]))
+-- Read id / damage / name of an entry's identifier.
+local function info(e)
+  local o, id = call0(e, "getValue1")
+  if not (o and type(id) == "table") then return nil end
+  local _, num = call0(id, "getId")
+  local _, dmg = call0(id, "getData")
+  local _, name = call0(id, "getIdName")
+  local _, disp = call0(id, "getName")
+  local _, cnt = call0(e, "getValue2")
+  return { id = num, dmg = dmg, name = tostring(name or ""), disp = tostring(disp or ""), count = cnt }
 end
 
-out("")
-out("-- identifier object (entry 1)")
-local idGetters = safeGetters(id1)
-for _, g in ipairs(idGetters) do
-  local o, r = call0(id1, g)
-  out("  " .. g .. "() -> " .. (o and fmt(r, 70) or ("ERR " .. fmt(r, 70))))
-end
-out("  count (getValue2) -> " .. tostring(countOf(entries[1])))
-
--- Which identifier getters look like names?
-local nameGetters = {}
-for _, g in ipairs(idGetters) do
-  local l = g:lower()
-  if l:find("name") then nameGetters[#nameGetters + 1] = g end
-end
-if #nameGetters == 0 then nameGetters = idGetters end
-
----------------------------------------------------------------- 3. find the wanted item
-local match, matchName, scanned = nil, nil, 0
-local sample = {}
+-- Prefer an exact item name; otherwise the shortest name containing the text.
+local best, bestScore, scanned = nil, nil, 0
 for _, e in ipairs(entries) do
   if scanned >= SCAN_LIMIT then break end
   scanned = scanned + 1
-  local id = idOf(e)
-  if type(id) == "table" then
-    for _, g in ipairs(nameGetters) do
-      local o, r = call0(id, g)
-      if o and r ~= nil then
-        local s = tostring(r)
-        if #sample < 12 then sample[#sample + 1] = s end
-        if s:lower():find(WANTED, 1, true) then match, matchName = e, s; break end
+  local i = info(e)
+  if i then
+    local n = i.name:lower()
+    local score
+    if n == WANTED or n == "minecraft:" .. WANTED then score = 0
+    elseif n:find(WANTED, 1, true) then score = #n
+    elseif i.disp:lower() == WANTED then score = 1 end
+    if score and (not bestScore or score < bestScore) then best, bestScore = i, score end
+    if score == 0 then break end
+  end
+end
+out("scanned " .. scanned)
+if not best then
+  local first = info(entries[1])
+  if not first then return finish("UNEXPECTED_SHAPE", "cannot read entry 1") end
+  best = first
+  out("no match for '" .. WANTED .. "', using entry 1")
+end
+out(string.format("item: %s  id=%s dmg=%s  have %s", best.name, tostring(best.id), tostring(best.dmg), tostring(best.count)))
+
+---------------------------------------------------------------- 2. find the builder
+out("")
+out("-- looking for an identifier builder")
+local sources = { { "pipe", p } }
+local okLP, lp = pcall(p.getLP)
+if okLP and type(lp) == "table" then
+  sources[#sources + 1] = { "getLP()", lp }
+  out("getLP() -> table: " .. table.concat(funcKeys(lp), " "))
+else
+  out("getLP() -> " .. (okLP and fmt(lp) or ("ERR " .. fmt(lp, 120))))
+end
+local pipeKeys = {}
+for _, m in ipairs(peripheral.getMethods(side) or {}) do pipeKeys[#pipeKeys + 1] = m end
+
+local src, builderKey
+for _, s in ipairs(sources) do
+  local keys = (s[1] == "pipe") and pipeKeys or funcKeys(s[2])
+  for _, k in ipairs(keys) do
+    if k:lower():find("builder") then src, builderKey = s, k; break end
+  end
+  if src then break end
+end
+if not src then
+  return finish("BUILDER_NOT_FOUND",
+    "no function with 'builder' in its name on the pipe or getLP(). Send me the getLP() key list above and the pipe method list.")
+end
+out("builder via " .. src[1] .. "." .. builderKey .. "()")
+
+local function newBuilder()
+  local o, b = call0(src[2], builderKey)
+  if o and type(b) == "table" then return b end
+  return nil, b
+end
+local b1, berr = newBuilder()
+if not b1 then return finish("BUILDER_FAILED", "calling " .. builderKey .. "() -> " .. fmt(berr, 200)) end
+local bKeys = funcKeys(b1)
+out("builder functions: " .. table.concat(bKeys, " "))
+for _, h in ipairs({ "help", "commandHelp" }) do
+  if b1[h] then
+    local o, r = call0(b1, h)
+    out(h .. "() -> " .. (o and fmt(r, 700) or ("ERR " .. fmt(r, 100))))
+  end
+end
+
+---------------------------------------------------------------- 3. build + test
+local idSetters, dmgSetters = {}, {}
+for _, k in ipairs(bKeys) do
+  local l = k:lower()
+  if l:sub(1, 3) == "set" then
+    if l:find("damage") or l:find("data") or l:find("meta") then dmgSetters[#dmgSetters + 1] = k
+    elseif l:find("id") or l:find("name") or l:find("item") then idSetters[#idSetters + 1] = k end
+  end
+end
+out("id setters: " .. table.concat(idSetters, " ") .. "   damage setters: " .. table.concat(dmgSetters, " "))
+
+local idValues = {}
+if best.id ~= nil then idValues[#idValues + 1] = best.id end
+if best.name ~= "" then idValues[#idValues + 1] = best.name end
+
+local built, builtLabel = {}, {}
+for _, setter in ipairs(idSetters) do
+  for _, v in ipairs(idValues) do
+    local b = newBuilder()
+    if b then
+      local o1, e1 = call0(b, setter, v)
+      local okD = true
+      if o1 and best.dmg ~= nil then
+        for _, d in ipairs(dmgSetters) do call0(b, d, best.dmg) end
+      end
+      if o1 then
+        local o2, obj = call0(b, "build")
+        out(string.format("%s(%s) + build() -> %s", setter, tostring(v), o2 and fmt(obj, 60) or ("ERR " .. fmt(obj, 120))))
+        if o2 and type(obj) == "table" then built[#built + 1] = obj; builtLabel[#builtLabel + 1] = setter .. "(" .. tostring(v) .. ")" end
+      else
+        out(string.format("%s(%s) -> ERR %s", setter, tostring(v), fmt(e1, 100)))
       end
     end
   end
-  if match then break end
 end
-out("")
-out("scanned " .. scanned .. " items")
-if match then
-  out("match: " .. matchName .. "  (have " .. tostring(countOf(match)) .. ")")
-else
-  out("NO match for '" .. WANTED .. "'. first names seen:")
-  for _, s in ipairs(sample) do out("  " .. s) end
-  match = entries[1]
-  out("falling back to entry 1")
+if #built == 0 then
+  return finish("BUILD_FAILED", "could not build an identifier. Send me the builder help()/functions and the lines above.")
 end
-local id = idOf(match)
 
----------------------------------------------------------------- 4. is a passed-back object recognised?
 out("")
-out("-- object passing test (read-only)")
-local passOk = false
-do
-  local o, r = pcall(p.getItemAmount, id)
-  out("getItemAmount(identifier) -> " .. (o and ("ok " .. fmt(r, 80)) or ("ERR " .. fmt(r, 220))))
-  passOk = o
-  local o2, r2 = pcall(p.getItemAmount, match)
-  out("getItemAmount(pair entry) -> " .. (o2 and ("ok " .. fmt(r2, 80)) or ("ERR " .. fmt(r2, 140))))
-end
-out(passOk and "=> the pipe DOES recognise passed-back identifiers"
-            or "=> the pipe does NOT recognise the identifier object we pass")
-
----------------------------------------------------------------- 5. request
-out("")
-out("-- makeRequest")
-local tries = {
-  { "makeRequest(identifier, n)", { id, AMOUNT }, 2 },
-  { "makeRequest(identifier, n, false)", { id, AMOUNT, false }, 3 },
-  { "makeRequest(identifier, n, true)", { id, AMOUNT, true }, 3 },
-}
+out("-- testing built identifiers")
 local anyOk = false
-for i, t in ipairs(tries) do
-  local before = snapshot()
-  local o, r = pcall(p.makeRequest, (table.unpack or unpack)(t[2], 1, t[3]))
-  out(t[1])
-  out("  -> " .. (o and ("ok " .. fmt(r, 200)) or ("ERR " .. fmt(r, i == 1 and 600 or 160))))
+for i, obj in ipairs(built) do
+  local o, r = pcall(p.getItemAmount, obj)
+  out(builtLabel[i] .. ": getItemAmount -> " .. (o and ("ok " .. fmt(r, 40)) or ("ERR " .. fmt(r, 150))))
   if o then
-    anyOk = true
-    local slot, delta, name = waitForItems(before, WAIT)
-    if slot then
-      out(string.format("  ARRIVED slot %d: +%d %s", slot, delta, name))
-      return finish("SUCCESS", "winning call: " .. t[1])
+    local before = snapshot()
+    local o2, r2 = pcall(p.makeRequest, obj, AMOUNT)
+    out("  makeRequest(id, " .. AMOUNT .. ") -> " .. (o2 and ("ok " .. fmt(r2, 100)) or ("ERR " .. fmt(r2, 300))))
+    if o2 then
+      anyOk = true
+      local slot, delta, name = waitForItems(before, WAIT)
+      if slot then
+        out(string.format("  ARRIVED slot %d: +%d %s", slot, delta, name))
+        return finish("SUCCESS", "winning recipe: builder." .. builtLabel[i] .. " + damage, build(), makeRequest(obj, n)")
+      end
+      out("  nothing arrived in " .. WAIT .. "s")
     end
-    out("  nothing arrived in " .. WAIT .. "s")
   end
 end
 
 if anyOk then
-  return finish("NO_DELIVERY", "request accepted but nothing reached the turtle. Look for items in chests near the pipe; check the pipe's other sides for plugs/inventories.")
+  return finish("NO_DELIVERY", "request accepted but nothing reached the turtle. Look in chests near the pipe; check plugs/inventories on the pipe's other sides.")
 end
-finish(passOk and "REQUEST_REJECTED" or "OBJECT_NOT_RECOGNISED",
-  passOk and "identifiers are accepted by getItemAmount but makeRequest rejects them: see the first ERR above."
-          or "the pipe doesn't recognise identifier objects passed back from Lua. Send me the identifier getters and the ERR lines.")
+finish("OBJECT_NOT_RECOGNISED", "built identifiers were also rejected. Send me the lines above.")
