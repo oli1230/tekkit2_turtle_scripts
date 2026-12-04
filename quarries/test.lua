@@ -14,6 +14,9 @@
 --                                    back ONE block, then place the quarry in the
 --                                    gap, right against the mark. Needs a free block
 --                                    behind the turtle.)
+--       quarry_bind_test use        (right-click the mark with the quarry through a Plethora
+--                                    kinetic augment's use(); then optionally step back
+--                                    and place. Needs the augment on the turtle.)
 --       quarry_bind_test click      (right-click the mark itself; known to be
 --                                    rejected: place() cannot target an occupied block)
 --       quarry_bind_test place      (place the quarry on an EMPTY block in front,
@@ -148,47 +151,94 @@ local function placeAndReport()
   return done("PLACED - tell me what you see")
 end
 
+local function stepBackAndPlace()
+  if not ask("Step back 1 block, then place the quarry in the gap?") then return done("CANCELLED") end
+  -- fuel first: an unfuelled turtle cannot move and says "Out of fuel"
+  local fuel = turtle.getFuelLevel()
+  out("fuel level: " .. tostring(fuel))
+  if fuel ~= "unlimited" and fuel < 1 then
+    out("out of fuel - trying to burn fuel items from the inventory")
+    for i = 1, 16 do
+      if i ~= qslot and turtle.getItemCount(i) > 0 then
+        turtle.select(i)
+        local before = turtle.getFuelLevel()
+        if turtle.refuel(1) then
+          out("refuelled from slot " .. i .. ": " .. tostring(before) .. " -> " .. tostring(turtle.getFuelLevel()))
+          break
+        end
+      end
+    end
+    fuel = turtle.getFuelLevel()
+    if fuel ~= "unlimited" and fuel < 1 then
+      return done("NO_FUEL - put coal/charcoal/etc. in any slot (not the quarry) and rerun")
+    end
+  end
+  local moved, why = turtle.back()
+  out("turtle.back() -> " .. tostring(moved) .. (why and (" : " .. tostring(why)) or ""))
+  if not moved then
+    local r = tostring(why):lower()
+    if r:find("fuel", 1, true) then return done("NO_FUEL - " .. tostring(why)) end
+    return done("CANNOT_STEP_BACK - " .. tostring(why))
+  end
+  local nowOk, nowInfo = describeFront("front now (should be empty)")
+  if nowOk then return done("FRONT_NOT_EMPTY_AFTER_STEP - unexpected block in the gap") end
+  return placeAndReport()
+end
+
 if MODE == "auto" then
   if beforeOk then
     local name = tostring(beforeInfo and beforeInfo.name or ""):lower()
     if not name:find("marker", 1, true) then
       return done("FRONT_NOT_MARK - the block in front is " .. name .. ", expected a land mark")
     end
-    if not ask("Step back 1 block, then place the quarry in the gap?") then return done("CANCELLED") end
-    -- fuel first: an unfuelled turtle cannot move and says "Out of fuel"
-    local fuel = turtle.getFuelLevel()
-    out("fuel level: " .. tostring(fuel))
-    if fuel ~= "unlimited" and fuel < 1 then
-      out("out of fuel - trying to burn fuel items from the inventory")
-      for i = 1, 16 do
-        if i ~= qslot and turtle.getItemCount(i) > 0 then
-          turtle.select(i)
-          local before = turtle.getFuelLevel()
-          if turtle.refuel(1) then
-            out("refuelled from slot " .. i .. ": " .. tostring(before) .. " -> " .. tostring(turtle.getFuelLevel()))
-            break
-          end
-        end
-      end
-      fuel = turtle.getFuelLevel()
-      if fuel ~= "unlimited" and fuel < 1 then
-        return done("NO_FUEL - put coal/charcoal/etc. in any slot (not the quarry) and rerun")
-      end
-    end
-    local moved, why = turtle.back()
-    out("turtle.back() -> " .. tostring(moved) .. (why and (" : " .. tostring(why)) or ""))
-    if not moved then
-      local r = tostring(why):lower()
-      if r:find("fuel", 1, true) then return done("NO_FUEL - " .. tostring(why)) end
-      return done("CANNOT_STEP_BACK - " .. tostring(why))
-    end
-    local nowOk, nowInfo = describeFront("front now (should be empty)")
-    if nowOk then return done("FRONT_NOT_EMPTY_AFTER_STEP - unexpected block in the gap") end
-    return placeAndReport()
+    return stepBackAndPlace()
   else
     if not ask("Front is empty. Place the quarry in front now?") then return done("CANCELLED") end
     return placeAndReport()
   end
+
+elseif MODE == "use" then
+  -- Right-click the mark with the held quarry via the Plethora KINETIC AUGMENT
+  -- (a turtle upgrade whose use() = right-click with the selected item).
+  if not beforeOk then return done("FRONT_EMPTY - face the land mark first") end
+  local ksides = {}
+  for _, side in ipairs({ "left", "right", "top", "bottom", "back" }) do
+    local okm, m = pcall(peripheral.getMethods, side)
+    if okm and type(m) == "table" then
+      local has = {}
+      for _, n in ipairs(m) do has[n] = true end
+      if has.use and has.swing then ksides[#ksides + 1] = side end
+    end
+  end
+  if #ksides == 0 then
+    return done("NO_KINETIC - no peripheral with use()+swing() on this turtle. Equip a Plethora kinetic augment (see notes).")
+  end
+  local ks = ksides[1]
+  out("kinetic augment on side: " .. ks .. " (" .. tostring(peripheral.getType(ks)) .. ")")
+  local function item(slot)
+    local ok1, d = pcall(turtle.getItemDetail, slot, true)
+    if not ok1 or not d then d = turtle.getItemDetail(slot) end
+    return d
+  end
+  local itemBefore = item(qslot)
+  out("quarry item before: " .. fmt(itemBefore))
+  if not ask("Right-click the mark with the quarry via use()?") then return done("CANCELLED") end
+  turtle.select(qslot)
+  local ok, res = pcall(peripheral.call, ks, "use")
+  out("use() -> " .. tostring(ok) .. " : " .. tostring(res))
+  sleep(2)
+  local afterOk, afterInfo = describeFront("front after")
+  out("mark state changed: " .. tostring(stateOf(beforeInfo) ~= stateOf(afterInfo)))
+  local itemAfter = item(qslot)
+  out("quarry item after: " .. fmt(itemAfter))
+  out("quarry item changed: " .. tostring(fmt(itemBefore) ~= fmt(itemAfter)))
+  out("quarry count: " .. tostring(turtle.getItemCount(qslot)))
+  out("")
+  out("LOOK: any chat message, lasers, change on the mark?")
+  if ok and ask("Now step back and place the quarry (the 2nd step)?") then
+    return stepBackAndPlace()
+  end
+  return done(ok and "USE_CALLED - tell me what changed" or "USE_FAILED - see above")
 
 elseif MODE == "place" then
   if beforeOk then return done("FRONT_NOT_EMPTY - the block in front must be empty (an outside corner next to a land mark)") end
@@ -250,5 +300,5 @@ elseif MODE == "activate" then
   out("LOOK: did the land mark activate (laser lines)?")
   return done(ok and "CLICK_ACCEPTED - tell me if it activated" or "CLICK_REJECTED - see reason above")
 else
-  return done("UNKNOWN_MODE - use place, click, or activate")
+  return done("UNKNOWN_MODE - use auto, use, place, click, or activate")
 end
