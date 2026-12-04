@@ -155,9 +155,33 @@ if MODE == "auto" then
       return done("FRONT_NOT_MARK - the block in front is " .. name .. ", expected a land mark")
     end
     if not ask("Step back 1 block, then place the quarry in the gap?") then return done("CANCELLED") end
+    -- fuel first: an unfuelled turtle cannot move and says "Out of fuel"
+    local fuel = turtle.getFuelLevel()
+    out("fuel level: " .. tostring(fuel))
+    if fuel ~= "unlimited" and fuel < 1 then
+      out("out of fuel - trying to burn fuel items from the inventory")
+      for i = 1, 16 do
+        if i ~= qslot and turtle.getItemCount(i) > 0 then
+          turtle.select(i)
+          local before = turtle.getFuelLevel()
+          if turtle.refuel(1) then
+            out("refuelled from slot " .. i .. ": " .. tostring(before) .. " -> " .. tostring(turtle.getFuelLevel()))
+            break
+          end
+        end
+      end
+      fuel = turtle.getFuelLevel()
+      if fuel ~= "unlimited" and fuel < 1 then
+        return done("NO_FUEL - put coal/charcoal/etc. in any slot (not the quarry) and rerun")
+      end
+    end
     local moved, why = turtle.back()
     out("turtle.back() -> " .. tostring(moved) .. (why and (" : " .. tostring(why)) or ""))
-    if not moved then return done("CANNOT_STEP_BACK - free the block behind the turtle") end
+    if not moved then
+      local r = tostring(why):lower()
+      if r:find("fuel", 1, true) then return done("NO_FUEL - " .. tostring(why)) end
+      return done("CANNOT_STEP_BACK - " .. tostring(why))
+    end
     local nowOk, nowInfo = describeFront("front now (should be empty)")
     if nowOk then return done("FRONT_NOT_EMPTY_AFTER_STEP - unexpected block in the gap") end
     return placeAndReport()
