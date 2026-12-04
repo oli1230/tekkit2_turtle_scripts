@@ -1,35 +1,30 @@
 -- quarry_bind_test.lua  (run on a TURTLE)
 --
 -- Question: can a turtle bind a quarry to a land-mark area the way a player does?
--- BuildCraft binds when a quarry is PLACED next to an activated land mark, on an
--- outside corner of the marked rectangle. A player "right-clicks the quarry on the
--- land mark"; a turtle's place() is a simulated right-click, so we try it.
+-- A player holds the quarry and RIGHT-CLICKS the land mark in front of him.
+-- A turtle's place() is a simulated right-click, so we try exactly that.
 --
 -- SETUP (do this by hand first)
---   1. Put a quarry in the turtle (any slot). Everything else may be in other slots.
---   2. Set up 4 land marks forming a rectangle and ACTIVATE them (right-click)
---      so the laser lines show. Tip: activate the one you will place next to last.
---   3. Stand the turtle so that, depending on the mode:
---        place    : the block IN FRONT is EMPTY, touches a land mark, and is
---                   outside the rectangle (an outside corner). This is the main test.
---        click    : the block IN FRONT IS the land mark. (Right-click the mark
---                   with the quarry in hand; the quarry will probably not place.)
---        activate : the block IN FRONT IS an unactivated land mark. Right-clicks it
---                   with a non-quarry item (see ACTIVATE_ITEM) to see if a turtle
---                   can activate marks.
+--   1. Put a quarry in the turtle (any slot).
+--   2. Set up your land marks as you normally would for the area you want
+--      (activate them the usual way).
+--   3. Stand the turtle FACING the land mark you would normally click.
 --
--- RUN:  quarry_bind_test place      (default)
---       quarry_bind_test click
---       quarry_bind_test activate
+-- RUN:  quarry_bind_test            (= click: right-click the mark with the quarry)
+--       quarry_bind_test place      (place the quarry on an EMPTY block in front,
+--                                    next to a mark on an outside corner)
+--       quarry_bind_test activate   (right-click an unactivated mark with a
+--                                    non-quarry item: can a turtle activate marks?)
 --
--- It prints what happened and saves quarry_bind_output.txt. Then LOOK at the world:
+-- It prints what happened (including the land mark's state before/after and any
+-- methods the turtle can call on it) and saves quarry_bind_output.txt. Then LOOK
+-- at the world and tell me:
 --   * did the other land marks pop off / did striped laser lines appear?
 --   * after you give the quarry power, does it build a frame of the marked size
 --     (not the default size)?
--- and tell me.
 
 ---------------------------------------------------------------- CONFIG
-local MODE         = ({ ... })[1] or "place"
+local MODE         = ({ ... })[1] or "click"
 local ACTIVATE_ITEM = nil   -- item name substring to click with in 'activate' mode
                             -- (nil = use the first non-quarry item the turtle holds)
 local WIDTH        = (term and term.getSize and term.getSize()) or 39
@@ -94,6 +89,22 @@ local function peripheralFront()
   return #seen > 0 and table.concat(seen, " ") or "none"
 end
 
+local function listFrontMethods()
+  local t = peripheral.getType("front")
+  if not t then out("front peripheral: none"); return end
+  out("front peripheral: " .. tostring(t))
+  local ok, m = pcall(peripheral.getMethods, "front")
+  if ok and type(m) == "table" then
+    table.sort(m)
+    out("methods: " .. table.concat(m, " "))
+  end
+end
+
+local function stateOf(d)
+  if type(d) ~= "table" then return "none" end
+  return tostring(d.name) .. " " .. fmt(d.state or {}) .. " meta=" .. tostring(d.metadata)
+end
+
 local function ask(prompt)
   if not CONFIRM then return true end
   write(prompt .. " [y/N] ")
@@ -113,6 +124,7 @@ if MODE ~= "activate" then
 end
 
 local beforeOk, beforeInfo = describeFront("front before")
+listFrontMethods()
 
 if MODE == "place" then
   if beforeOk then return done("FRONT_NOT_EMPTY - the block in front must be empty (an outside corner next to a land mark)") end
@@ -139,7 +151,8 @@ elseif MODE == "click" then
   local ok, reason = turtle.place()
   out("turtle.place() -> " .. tostring(ok) .. (reason and (" : " .. tostring(reason)) or ""))
   sleep(2)
-  describeFront("front after")
+  local afterOk, afterInfo = describeFront("front after")
+  out("state changed: " .. tostring(stateOf(beforeInfo) ~= stateOf(afterInfo)))
   out("quarry left in slot: " .. turtle.getItemCount(qslot))
   out("")
   out("LOOK: did anything change on the land mark")
