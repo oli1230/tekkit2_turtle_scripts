@@ -64,7 +64,7 @@ local NEED = {
 }
 NEED.advance = NEED.extend
 local FUEL = {
-  build    = 4 * SIZE + 16 * RISE + 80,
+  build    = 8 * SIZE + 16 * RISE + 80,   -- includes one re-sweep of the tunnel
   teardown = 16 * RISE + 40,
   extend   = 2 * STEP + 4 * RISE + 40,
 }
@@ -145,36 +145,57 @@ local function isProtected(name)
   return false
 end
 
--- empty the cell in that direction (loops so falling gravel/sand is handled)
-local function clear(side)
+-- dig one block, refusing anything protected
+local function digOne(side)
   local t = T[side]
+  local ok, d = t.inspect()
+  local name = ok and tostring(d.name) or "?"
+  if isProtected(name) then fail("refusing to dig " .. name .. " (" .. side .. ")") end
+  local dug, why = t.dig()
+  if not dug then fail("cannot dig " .. name .. " (" .. side .. "): " .. tostring(why)) end
+  tidy()
+end
+
+-- empty the cell in that direction
+local function clear(side)
   for _ = 1, 60 do
-    if not t.detect() then return end
-    local ok, d = t.inspect()
-    local name = ok and tostring(d.name) or "?"
-    if isProtected(name) then fail("refusing to dig " .. name .. " (" .. side .. ")") end
-    local dug, why = t.dig()
-    if not dug then fail("cannot dig " .. name .. " (" .. side .. "): " .. tostring(why)) end
-    tidy()
-    sleep(0.3)
+    if not T[side].detect() then return end
+    digOne(side)
   end
   fail("could not clear the block (" .. side .. ")")
 end
 
+local function moved(side)
+  if side == "up" then pos.y = pos.y + 1
+  elseif side == "down" then pos.y = pos.y - 1
+  else pos.x = pos.x + DX[dir]; pos.z = pos.z + DZ[dir] end
+end
+
+-- careful move: only digs when the move fails, and checks what it digs.
+-- Loops, so gravel/sand falling into the way and mobs are handled.
 local function move(side)
   local t, why = T[side], nil
-  for _ = 1, 60 do
+  for _ = 1, 80 do
     local ok, reason = t.move()
-    if ok then
-      if side == "up" then pos.y = pos.y + 1
-      elseif side == "down" then pos.y = pos.y - 1
-      else pos.x = pos.x + DX[dir]; pos.z = pos.z + DZ[dir] end
-      return
-    end
+    if ok then moved(side); return end
     why = reason
-    if t.detect() then clear(side) else t.attack(); sleep(0.5) end
+    if t.detect() then digOne(side) else t.attack(); sleep(0.3) end
   end
   fail("cannot move " .. side .. ": " .. tostring(why))
+end
+
+-- gravel/sand resting on the turtle would drop into the tunnel behind it and
+-- block the marks' line of sight, so dig it out while we are underneath
+local function isFalling(name)
+  return name:find(":gravel$") or name:find(":sand$") or name:find("concrete_powder", 1, true)
+end
+local function settleAbove()
+  for _ = 1, 40 do
+    local ok, d = turtle.inspectUp()
+    if not (ok and isFalling(tostring(d.name))) then return end
+    turtle.digUp()
+    sleep(0.3)                                  -- let the next one land
+  end
 end
 
 local function face(d)
@@ -213,6 +234,19 @@ local function park()
   face(0)
 end
 
+-- walk in a straight line to (x, z) at the current height, keeping the tunnel
+-- clear. fast = dig first without looking (only for the perimeter, where
+-- nothing of ours can be in the way); otherwise use the careful move.
+local function tunnelTo(x, z, fast)
+  if pos.x ~= x then face(pos.x < x and 1 or 3)
+  elseif pos.z ~= z then face(pos.z < z and 0 or 2) end
+  while pos.x ~= x or pos.z ~= z do
+    if fast then turtle.dig() end
+    if turtle.forward() then moved("front") else move("front") end
+    settleAbove()
+  end
+end
+
 -- put the item `key` into the neighbouring cell. Returns false (and does
 -- nothing) when that cell already holds that kind of block.
 local function put(side, key)
@@ -220,14 +254,19 @@ local function put(side, key)
   if t.detect() then
     local ok, d = t.inspect()
     if ok and tostring(d.name):find(it.block, 1, true) then return false end
-    clear(side)
   end
-  local slot = findSlot(key)
-  if not slot then fail("ran out of " .. key) end
-  turtle.select(slot)
-  local ok, why = t.place()
-  if not ok then fail("could not place " .. key .. " (" .. side .. "): " .. tostring(why)) end
-  return true
+  local why
+  for _ = 1, 5 do
+    clear(side)
+    local slot = findSlot(key)
+    if not slot then fail("ran out of " .. key) end
+    turtle.select(slot)
+    local ok, reason = t.place()
+    if ok then return true end
+    why = reason
+    sleep(0.4)                                  -- something falling in? try again
+  end
+  fail("could not place " .. key .. " (" .. side .. "): " .. tostring(why))
 end
 
 -- dig the neighbouring block, which should be a `key`, and keep the item
@@ -288,50 +327,77 @@ local function preflight(mode)
 end
 
 ---------------------------------------------------------------- build
--- called with the turtle one block ABOVE the mark cell
-local function setMark()
-  move("down")                                  -- clears the mark cell
-  if not turtle.detectDown() then put("down", "dirt") end   -- give it a floor
-  move("up")
-  put("down", "mark")
+-- The marks must SEE each other, so the perimeter is tunnelled at mark level
+-- (y=0). At each corner the turtle steps up, places the mark underneath itself,
+-- moves one cell along the next edge and drops back down to mark level.
+local function corners()
+  local s = SIZE - 1
+  return { { 0, s }, { s, s }, { s, 0 }, { 0, 0 } }   -- edge i is walked facing dir i-1
 end
 
 local function placeMarks()
-  local s = SIZE - 1
-  for i, c in ipairs({ { 0, s }, { s, s }, { s, 0 }, { 0, 0 } }) do
+  goTo(0, 1, 0)
+  move("down")
+  for i, c in ipairs(corners()) do
     say("mark " .. i .. "/4 at x=" .. c[1] .. " z=" .. c[2])
-    goTo(c[1], 1, c[2])
-    setMark()
+    tunnelTo(c[1], c[2], true)
+    if not turtle.detectDown() then put("down", "dirt") end   -- give it a floor
+    move("up")
+    put("down", "mark")
+    if i < 4 then face(i); move("front"); move("down") end
   end
-end
+end                                             -- ends above the bottom-left mark
 
--- all 4 marks are down by now; one click on the bottom-left one links them
-local function bindAndPlaceQuarry(kinetic)
-  say("binding the quarry to the marks")
+-- walk the whole tunnel again without touching the marks (hopping over each
+-- corner), digging out anything that fell in and replacing a missing mark
+local function resweep()
+  say("re-sweeping the tunnel")
+  move("up"); goTo(0, 1, 1); move("down")
+  for i, c in ipairs(corners()) do
+    local d = i - 1
+    tunnelTo(c[1] - DX[d], c[2] - DZ[d], false)
+    move("up"); face(d); move("front")          -- now above the corner mark
+    put("down", "mark")
+    if i < 4 then face(i); move("front"); move("down") end
+  end
+end                                             -- ends above the bottom-left mark
+
+-- right-click the bottom-left mark with the quarry; true if the marks linked
+local function tryLink(kinetic)
   goTo(0, 1, -1)
   goTo(0, 0, -1)
-  face(2); clear("front")                       -- room to step back into
   face(0)
   local ok, d = turtle.inspect()
   if not (ok and tostring(d.name):find("marker_volume", 1, true)) then
     fail("expected the bottom-left land mark in front, found " .. (ok and tostring(d.name) or "nothing"))
   end
-
   turtle.select(findSlot("quarry"))
-  local active
-  for _ = 1, 3 do
+  for _ = 1, 2 do
     local called, res = pcall(peripheral.call, kinetic, "use")
     if not called then fail("kinetic use() failed: " .. tostring(res)) end
     sleep(1.5)
     ok, d = turtle.inspect()
     if not ok then fail("the land mark disappeared after use()") end
-    active = type(d.state) == "table" and d.state.active
-    if active ~= false then break end
+    local active = type(d.state) == "table" and d.state.active
+    if active ~= false then return true end     -- nil = cannot tell, assume ok
   end
-  if active == false then
-    fail("the marks did not link (mark is not active). Quarry NOT placed.")
-  end
+  return false
+end
 
+-- all 4 marks are down by now; one click on the bottom-left one links them
+local function bindAndPlaceQuarry(kinetic)
+  say("binding the quarry to the marks")
+  if not tryLink(kinetic) then
+    say("marks did not link - something is in the way")
+    resweep()
+    if not tryLink(kinetic) then
+      goTo(0, 1, -1); park()
+      fail("the marks did not link, even after a second pass. Quarry NOT placed; "
+           .. "the 4 marks are still in the world.")
+    end
+  end
+  face(2); clear("front")                       -- room to step back into
+  face(0)
   back()
   put("front", "quarry")
   say("quarry placed")
