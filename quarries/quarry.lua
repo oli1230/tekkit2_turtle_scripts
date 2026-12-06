@@ -83,13 +83,21 @@ local DX = { [0] = 0, 1, 0, -1 }
 local DZ = { [0] = 1, 0, -1, 0 }
 local warnings = {}
 
+-- turtle.dig() with no argument tries the LEFT upgrade first. If that is the
+-- kinetic augment it "digs" by hand, very slowly, so every dig/attack below
+-- names the side the pickaxe is on (set in main, once the augment is found).
+local KINETIC, PICK = nil, nil
+
 local T = {
   front = { move = turtle.forward, detect = turtle.detect,     inspect = turtle.inspect,
-            dig = turtle.dig,      place = turtle.place,       attack = turtle.attack },
+            dig = function() return turtle.dig(PICK) end,     place = turtle.place,
+            attack = function() return turtle.attack(PICK) end },
   up    = { move = turtle.up,      detect = turtle.detectUp,   inspect = turtle.inspectUp,
-            dig = turtle.digUp,    place = turtle.placeUp,     attack = turtle.attackUp },
+            dig = function() return turtle.digUp(PICK) end,   place = turtle.placeUp,
+            attack = function() return turtle.attackUp(PICK) end },
   down  = { move = turtle.down,    detect = turtle.detectDown, inspect = turtle.inspectDown,
-            dig = turtle.digDown,  place = turtle.placeDown,   attack = turtle.attackDown },
+            dig = function() return turtle.digDown(PICK) end, place = turtle.placeDown,
+            attack = function() return turtle.attackDown(PICK) end },
 }
 
 local function where() return "(" .. pos.x .. "," .. pos.y .. "," .. pos.z .. ")" end
@@ -193,7 +201,7 @@ local function settleAbove()
   for _ = 1, 40 do
     local ok, d = turtle.inspectUp()
     if not (ok and isFalling(tostring(d.name))) then return end
-    turtle.digUp()
+    T.up.dig()
     sleep(0.3)                                  -- let the next one land
   end
 end
@@ -241,7 +249,7 @@ local function tunnelTo(x, z, fast)
   if pos.x ~= x then face(pos.x < x and 1 or 3)
   elseif pos.z ~= z then face(pos.z < z and 0 or 2) end
   while pos.x ~= x or pos.z ~= z do
-    if fast then turtle.dig() end
+    if fast then T.front.dig() end
     if turtle.forward() then moved("front") else move("front") end
     settleAbove()
   end
@@ -446,10 +454,9 @@ local function hookUp()
 end
 
 local function build()
-  local kinetic = findKinetic()
-  if not kinetic then fail("no kinetic augment found on this turtle") end
+  if not KINETIC then fail("no kinetic augment found on this turtle") end
   placeMarks()
-  bindAndPlaceQuarry(kinetic)
+  bindAndPlaceQuarry(KINETIC)
   hookUp()
   park()
   dumpJunk(true)                                -- junk + leftover coal blocks
@@ -522,7 +529,10 @@ local function main()
     say("usage: quarry build | teardown | extend | advance")
     return
   end
+  KINETIC = findKinetic()
+  if KINETIC then PICK = (KINETIC == "left") and "right" or "left" end
   say("== quarry " .. MODE .. "  size=" .. SIZE .. " step=" .. STEP .. " rise=" .. RISE)
+  say("kinetic: " .. tostring(KINETIC) .. "   digging with: " .. tostring(PICK or "any"))
   preflight(MODE)
   if CONFIRM then
     say("Turtle must be in the parking spot (1 behind,")
