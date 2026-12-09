@@ -1,44 +1,49 @@
 -- quarry.lua  (run on a TURTLE: diamond pickaxe on one side, Plethora kinetic
 --              augment on the other)
 --
+--   quarry            same as "quarry run"
+--   quarry run        build, then loop forever: wait for supplies -> advance -> build
+--   quarry wait       same loop, but the quarry is already standing: start by waiting
 --   quarry build      mark out SIZE x SIZE, bind + place the quarry, hook it up
---   quarry teardown   pick up the quarry and everything in its vertical plane
---   quarry extend     lengthen the glass fibre + gold pipe lines by STEP blocks
---                     and fly to the next plot's parking spot
---   quarry advance    teardown + extend  (then restock and run build again)
+--   quarry teardown   pick up the quarry and everything around it
+--   quarry extend     lengthen the three lines by STEP blocks, fly to the next plot
+--   quarry advance    teardown + extend
+--
+-- STOPPING: hold Ctrl and press C or Z with the turtle's screen open.
 --
 -- Every command starts AND ends with the turtle in the PARKING SPOT, facing the
--- mining area:
+-- mining area: one block behind and one block above the quarry. Once built, the
+-- hopper is directly above it and the interdiction torch directly below it.
 --
---   the parking spot is one block behind and one block above the quarry, which
---   is directly under the last glass fibre cable of the line, RISE blocks down.
---   The gold pipe line is on the turtle's PIPE_DX side.
+-- "Waiting for supplies" = sitting under the hopper until the turtle holds the
+-- SEND amounts of gold pipe and glass fibre. Sending those down the supply line
+-- is the signal that the quarry is finished.
 --
--- COORDINATES used below: x = right, y = up, z = forward (away from the base),
--- (0,0,0) = the bottom-left land mark.
+-- COORDINATES: x = right, y = up, z = forward (away from the base),
+-- (0,0,0) = the bottom-left land mark.  S = SIZE-1, R = RISE.
 --
---   parking  (0,1,-2)
---   marks    (0,0,0) (0,0,S) (S,0,S) (S,0,0)        S = SIZE - 1
---   quarry   (0,0,-1)   directly behind the bottom-left mark
---   fixer    (FIXER_DX,0,-1)
---   wood     (PIPE_DX,0,-1), gold pipe above it up to y = RISE+1
---   HV cable (0,1..RISE,-1), generator at (0,RISE+1,-1) facing down
---   lines    glass fibre at x=0 and gold pipe at x=PIPE_DX, both at y=RISE+1,
---            coming from the base and ending at z=-2
+--   parking  (0,1,-2)      torch (0,0,-2) on a floor block      hopper (0,2,-2)
+--   marks    (0,0,0) (0,0,S) (S,0,S) (S,0,0)
+--   quarry   (0,0,-1)      fixer (FIXER_DX,0,-1)
+--   output   wood pipe (PIPE_DX,0,-1), gold pipe above it up to y=R+1
+--   power    HV cable (0,1..R,-1), generator (0,R+1,-1) facing down,
+--            a solid block above the generator (dirt if there is none)
+--   supply   gold pipe (0,3,-2) on top of the hopper, (SUP_DX,3..R,-2) up to the line
+--   lines    all at y=R+1, coming from the base and ending at z=-2:
+--            glass fibre x=0, output gold x=PIPE_DX, supply gold x=SUP_DX (other side)
 --
--- "extend" continues both lines straight ahead (+z) for STEP blocks, over the
--- finished pit, so the next plot is STEP blocks further from the base.
---
+-- "extend" continues all three lines straight ahead (+z) for STEP blocks.
 -- A cell that already holds the right kind of block is left alone.
 
 ---------------------------------------------------------------- CONFIG
-local MODE      = ({ ... })[1] or "build"
+local MODE      = ({ ... })[1] or "run"
 local SIZE      = 64    -- marks are SIZE-1 blocks apart (64 -> 62x62 mined)
 local STEP      = 64    -- how far forward the next plot is
-local RISE      = 3     -- HV cables between the quarry and the generator  <-- CHECK
+local RISE      = 3     -- HV cables between the quarry and the generator (min 3)
 local FIXER_DX  = -1    -- quarry fixer: -1 = left of the quarry, 1 = right
-local PIPE_DX   = 1     -- wood/gold pipe column and gold line: 1 = right
-local CONFIRM   = true  -- ask before starting
+local PIPE_DX   = 1     -- output pipe column and output gold line: 1 = right
+local CONFIRM   = true  -- ask once before starting
+local SUP_DX    = -PIPE_DX          -- supply gold line is on the other side
 
 -- name/damage = the item in the inventory; block = text found in the name of
 -- the block once it is placed (used to recognise blocks that are already there)
@@ -51,22 +56,26 @@ local ITEMS = {
   glass  = { name = "ic2:itemcable", damage = 9,           block = "cable" },
   gen    = { name = "ic2:blockcompactedgenerator", damage = 8, block = "generator" },
   fixer  = { name = "zettaindustries:quarryfixer",         block = "quarryfixer" },
+  torch  = { name = "projecte:interdiction_torch",         block = "interdiction" },  -- <-- CHECK
+  hopper = { name = "minecraft:hopper",                    block = "hopper" },
   dirt   = { name = "minecraft:dirt",                      block = "dirt" },
   fuel   = { name = "minecraft:coal_block" },
-  chest  = { name = "ironchest:iron_chest" },   -- not used yet, just never thrown away
+  chest  = { name = "ironchest:iron_chest" },   -- not used, just never thrown away
 }
 
 local NEED = {
-  build    = { quarry = 1, mark = 4, fixer = 1, gen = 1, wood = 1,
-               gold = RISE + 1, hv = RISE, dirt = 4 },
+  build    = { quarry = 1, mark = 4, fixer = 1, gen = 1, wood = 1, torch = 1, hopper = 1,
+               gold = 2 * RISE, hv = RISE, dirt = 6 },
   teardown = {},
-  extend   = { glass = STEP, gold = STEP },
+  extend   = { glass = STEP, gold = 2 * STEP },
 }
 NEED.advance = NEED.extend
+local SEND = NEED.extend            -- what must arrive through the hopper each cycle
+
 local FUEL = {
   build    = 8 * SIZE + 16 * RISE + 80,   -- includes one re-sweep of the tunnel
-  teardown = 16 * RISE + 40,
-  extend   = 2 * STEP + 4 * RISE + 40,
+  teardown = 16 * RISE + 60,
+  extend   = 3 * STEP + 4 * RISE + 40,
 }
 FUEL.advance = FUEL.teardown + FUEL.extend
 
@@ -74,7 +83,7 @@ FUEL.advance = FUEL.teardown + FUEL.extend
 -- (exceptions: old quarry frame pieces and stale land marks from the previous
 -- plot may be dug; a dug mark is kept)
 local PROTECTED = { "buildcraft", "fluxcables", "zettaindustries", "computercraft",
-                    "cable", "generator", "chest" }
+                    "cable", "generator", "chest", "hopper", "interdiction" }
 
 ---------------------------------------------------------------- state
 local PARK = { x = 0, y = 1, z = -2 }
@@ -82,6 +91,7 @@ local pos, dir = { x = PARK.x, y = PARK.y, z = PARK.z }, 0   -- dir: 0=+z 1=+x 2
 local DX = { [0] = 0, 1, 0, -1 }
 local DZ = { [0] = 1, 0, -1, 0 }
 local warnings = {}
+local phase = "starting"
 
 -- turtle.dig() with no argument tries the LEFT upgrade first. If that is the
 -- kinetic augment it "digs" by hand, very slowly, so every dig/attack below
@@ -124,24 +134,24 @@ local function findSlot(key)
   end
 end
 
-local function isKept(d, dropFuel)
-  for key, it in pairs(ITEMS) do
-    if matches(d, it) then return not (dropFuel and key == "fuel") end
+local function isKnown(d)
+  for _, it in pairs(ITEMS) do
+    if matches(d, it) then return true end
   end
   return false
 end
 
 -- throw away everything that is not a build component (dug stone, ores, ...)
-local function dumpJunk(dropFuel)
+local function dumpJunk()
   for i = 1, 16 do
     local d = turtle.getItemDetail(i)
-    if d and not isKept(d, dropFuel) then turtle.select(i); turtle.dropDown() end
+    if d and not isKnown(d) then turtle.select(i); turtle.drop() end
   end
 end
 
 local function tidy()
   for i = 1, 16 do if turtle.getItemCount(i) == 0 then return end end
-  dumpJunk(false)
+  dumpJunk()
 end
 
 ---------------------------------------------------------------- digging / moving
@@ -207,6 +217,7 @@ local function settleAbove()
 end
 
 local function face(d)
+  d = d % 4
   while dir ~= d do
     if (d - dir) % 4 == 3 then turtle.turnLeft(); dir = (dir + 3) % 4
     else turtle.turnRight(); dir = (dir + 1) % 4 end
@@ -217,7 +228,7 @@ local function back()
   if turtle.back() then
     pos.x = pos.x - DX[dir]; pos.z = pos.z - DZ[dir]
   else
-    face((dir + 2) % 4); move("front"); face((dir + 2) % 4)
+    face(dir + 2); move("front"); face(dir + 2)
   end
 end
 
@@ -286,7 +297,7 @@ local function take(side, key)
          .. (ok and tostring(d.name) or "nothing"))
     return false
   end
-  dumpJunk(false)                               -- make sure there is room for it
+  dumpJunk()                                    -- make sure there is room for it
   local before = count(key)
   local dug, why = t.dig()
   if not dug then fail("cannot pick up " .. key .. " (" .. side .. "): " .. tostring(why)) end
@@ -313,25 +324,27 @@ local function preflight(mode)
     if have < n then short[#short + 1] = key .. " " .. have .. "/" .. n end
   end
   if #short > 0 then
+    -- an item the script does not know is probably one whose name in ITEMS is wrong
+    for i = 1, 16 do
+      local d = turtle.getItemDetail(i)
+      if d and not isKnown(d) then
+        say("unrecognised, slot " .. i .. ": " .. tostring(d.name) .. " dmg=" .. tostring(d.damage))
+      end
+    end
     table.sort(short)
     fail("missing items (have/need): " .. table.concat(short, ", "))
   end
 
-  -- build also tries to bank the fuel for the advance that follows it, because
-  -- leftover coal blocks are thrown away when build finishes
   local must = FUEL[mode]
-  local want = mode == "build" and (must + FUEL.advance) or must
-  while turtle.getFuelLevel() ~= "unlimited" and turtle.getFuelLevel() < want do
+  while turtle.getFuelLevel() ~= "unlimited" and turtle.getFuelLevel() < must do
     local slot = findSlot("fuel")
-    if not slot then break end
+    if not slot then
+      fail("fuel " .. turtle.getFuelLevel() .. "/" .. must .. " and no coal blocks left")
+    end
     turtle.select(slot)
     turtle.refuel(1)
   end
-  local fuel = turtle.getFuelLevel()
-  if fuel ~= "unlimited" and fuel < must then
-    fail("fuel " .. fuel .. "/" .. must .. " and no coal blocks left")
-  end
-  say("fuel: " .. tostring(fuel) .. " (need " .. must .. ")")
+  say("fuel: " .. tostring(turtle.getFuelLevel()) .. " (need " .. must .. ")")
 end
 
 ---------------------------------------------------------------- build
@@ -371,7 +384,7 @@ local function resweep()
 end                                             -- ends above the bottom-left mark
 
 -- right-click the bottom-left mark with the quarry; true if the marks linked
-local function tryLink(kinetic)
+local function tryLink()
   goTo(0, 1, -1)
   goTo(0, 0, -1)
   face(0)
@@ -381,7 +394,7 @@ local function tryLink(kinetic)
   end
   turtle.select(findSlot("quarry"))
   for _ = 1, 2 do
-    local called, res = pcall(peripheral.call, kinetic, "use")
+    local called, res = pcall(peripheral.call, KINETIC, "use")
     if not called then fail("kinetic use() failed: " .. tostring(res)) end
     sleep(1.5)
     ok, d = turtle.inspect()
@@ -393,12 +406,12 @@ local function tryLink(kinetic)
 end
 
 -- all 4 marks are down by now; one click on the bottom-left one links them
-local function bindAndPlaceQuarry(kinetic)
+local function bindAndPlaceQuarry()
   say("binding the quarry to the marks")
-  if not tryLink(kinetic) then
+  if not tryLink() then
     say("marks did not link - something is in the way")
     resweep()
-    if not tryLink(kinetic) then
+    if not tryLink() then
       goTo(0, 1, -1); park()
       fail("the marks did not link, even after a second pass. Quarry NOT placed; "
            .. "the 4 marks are still in the world.")
@@ -409,17 +422,18 @@ local function bindAndPlaceQuarry(kinetic)
   back()
   put("front", "quarry")
   say("quarry placed")
+  if not turtle.detectDown() then put("down", "dirt") end   -- floor for the torch
 end
 
 local function hookUp()
-  local qz, side = -1, -PIPE_DX                 -- side = free column used to climb
+  local qz, pz = -1, PARK.z                     -- z of the quarry row / parking column
 
   say("placing the quarry fixer")
-  goTo(FIXER_DX, 0, qz - 1, "yzx"); face(0)
+  goTo(FIXER_DX, 0, pz, "yzx"); face(0)
   put("front", "fixer")
 
   say("placing the output pipes")
-  goTo(PIPE_DX, 0, qz - 1, "yzx"); face(0)
+  goTo(PIPE_DX, 0, pz, "yzx"); face(0)
   move("front")                                 -- into the pipe column
   goTo(PIPE_DX, RISE, qz)
   put("up", "gold")                             -- top piece (skipped if it exists)
@@ -427,60 +441,77 @@ local function hookUp()
   face(0); back()
   put("front", "wood")
 
-  say("placing the HV cable")                   -- bottom-up, from behind the column
-  goTo(pos.x, 1, qz - 1)
-  goTo(0, 1, qz - 1)
-  for y = 1, RISE do
-    goTo(0, y, qz - 1); face(0)
-    put("front", "hv")
-  end
-
-  say("placing the generator")                  -- last, from above, onto the cable
-  goTo(side, RISE, qz - 1)
-  goTo(side, RISE + 2, qz - 1)
-  goTo(0, RISE + 2, qz - 1)
-  goTo(0, RISE + 2, qz)
-  put("down", "gen")
-  local ok, d = turtle.inspectDown()
+  -- The generator only faces down when it is placed by a turtle LOOKING UP,
+  -- against a block above it. So: climb the cable column, make sure there is a
+  -- block above the generator cell, place the generator upwards from below,
+  -- then lay the HV cable on the way back down.
+  say("placing the generator and HV cable")
+  goTo(PIPE_DX, 1, pz)
+  goTo(0, 1, pz); face(0)
+  move("front")                                 -- on top of the quarry
+  goTo(0, RISE + 1, qz)                         -- in the generator's cell
+  if not turtle.detectUp() then put("up", "dirt") end
+  move("down")
+  put("up", "gen")
+  local ok, d = turtle.inspectUp()
   local facing = ok and type(d.state) == "table" and d.state.facing or nil
-  if facing == nil then
-    warn("could not read which way the generator faces - check it by eye")
-  elseif facing ~= "down" then
+  if facing ~= nil and facing ~= "down" then
     warn("generator faces " .. tostring(facing) .. ", not down")
   end
-  goTo(0, RISE + 2, qz - 1)
-  goTo(side, RISE + 2, qz - 1)
-  goTo(side, PARK.y, qz - 1)
+  while pos.y > 1 do move("down"); put("up", "hv") end
+  face(0); back()                               -- back into the parking spot
+  put("front", "hv")                            -- last cable, sits on the quarry
+
+  say("placing the supply pipes and hopper")
+  goTo(SUP_DX, 1, pz)
+  goTo(SUP_DX, RISE - 1, pz)
+  put("up", "gold")                             -- joins the supply line above
+  while pos.y > 2 do move("down"); put("up", "gold") end
+  goTo(0, 2, pz)
+  put("up", "gold")                             -- the piece that feeds the hopper
+  move("down")                                  -- parking spot
+  put("up", "hopper")                           -- placed looking up: points down
+  put("down", "torch")
+  face(0)
 end
 
 local function build()
   if not KINETIC then fail("no kinetic augment found on this turtle") end
   placeMarks()
-  bindAndPlaceQuarry(KINETIC)
+  bindAndPlaceQuarry()
   hookUp()
-  park()
-  dumpJunk(true)                                -- junk + leftover coal blocks
 end
 
 ---------------------------------------------------------------- teardown
 local function teardown()
-  local qz = -1
+  local qz, pz = -1, PARK.z
 
-  say("removing the HV cable and generator")    -- power goes first
+  say("removing the hopper, torch and supply pipes")
   face(0)
-  take("front", "hv")
-  for y = 2, RISE do
-    goTo(0, y, qz - 1); face(0)
-    take("front", "hv")
+  take("up", "hopper")
+  for _ = 1, 5 do if not turtle.suckUp() then break end end   -- anything it still held
+  take("down", "torch")
+  goTo(0, 2, pz)
+  take("up", "gold")
+  goTo(SUP_DX, 2, pz)
+  for y = 3, RISE do                            -- the line itself (y=RISE+1) stays
+    take("up", "gold")
+    if y < RISE then move("up") end
   end
-  face(0); move("front")                        -- into the empty cable column
+  goTo(SUP_DX, 1, pz)
+  park()
+
+  say("removing the HV cable and generator")
+  take("front", "hv")
+  move("front")                                 -- into the cable column
+  for _ = 2, RISE do take("up", "hv"); move("up") end
   take("up", "gen")
   goTo(0, 1, qz)
-  goTo(0, 1, qz - 1)
+  goTo(0, 1, pz)
 
   say("removing the output pipes")
-  goTo(PIPE_DX, 1, qz - 1)
-  goTo(PIPE_DX, 0, qz - 1); face(0)
+  goTo(PIPE_DX, 1, pz)
+  goTo(PIPE_DX, 0, pz); face(0)
   take("front", "wood")
   move("front")
   for i = 1, RISE do                            -- the piece at RISE+1 stays: it
@@ -488,32 +519,62 @@ local function teardown()
     if i < RISE then move("up") end
   end
   goTo(PIPE_DX, 0, qz)
-  goTo(PIPE_DX, 0, qz - 1)
+  goTo(PIPE_DX, 0, pz)
 
   say("removing the quarry and fixer")
-  goTo(0, 0, qz - 1); face(0)
+  goTo(0, 0, pz); face(0)
   take("front", "quarry")
-  goTo(FIXER_DX, 0, qz - 1); face(0)
+  goTo(FIXER_DX, 0, pz); face(0)
   take("front", "fixer")
   park()
 end
 
 ---------------------------------------------------------------- extend
--- lay both lines forward from z=-1 to z=STEP-2, zig-zagging underneath them,
--- then drop to the next plot's parking spot and make that the new origin
+-- lay all three lines forward from z=-1 to z=STEP-2, sweeping side to side
+-- underneath them, then drop to the next plot's parking spot and make that
+-- the new origin
 local function extend()
   say("extending the lines by " .. STEP)
-  local cols = { { 0, "glass" }, { PIPE_DX, "gold" } }
-  goTo(0, RISE, PARK.z)
+  local cols = { { SUP_DX, "gold" }, { 0, "glass" }, { PIPE_DX, "gold" } }
+  table.sort(cols, function(a, b) return a[1] < b[1] end)
+  goTo(cols[1][1], RISE, PARK.z)
   for z = -1, STEP - 2 do
-    local a, b = cols[1], cols[2]
-    if pos.x ~= a[1] then a, b = b, a end
-    goTo(a[1], RISE, z); put("up", a[2])
-    goTo(b[1], RISE, z); put("up", b[2])
+    goTo(pos.x, RISE, z)
+    local from, to, st = 1, #cols, 1
+    if pos.x ~= cols[1][1] then from, to, st = #cols, 1, -1 end
+    for i = from, to, st do
+      goTo(cols[i][1], RISE, z)
+      put("up", cols[i][2])
+    end
   end
   goTo(PARK.x, PARK.y, PARK.z + STEP, "xyz")
   face(0)
   pos.z = pos.z - STEP                          -- new plot, new origin
+end
+
+---------------------------------------------------------------- waiting
+-- sit under the hopper until the SEND amounts have arrived
+local function waitForSupplies()
+  phase = "wait"
+  dumpJunk()
+  turtle.select(1)
+  say("")
+  say("Waiting for supplies. Ctrl+C / Ctrl+Z stops.")
+  local last, tick = nil, 0
+  while true do
+    local done, parts = true, {}
+    for key, n in pairs(SEND) do
+      local have = count(key)
+      if have < n then done = false end
+      parts[#parts + 1] = key .. " " .. have .. "/" .. n
+    end
+    table.sort(parts)
+    local line = table.concat(parts, "  ")
+    if done then say(line); return end
+    if line ~= last and tick % 5 == 0 then say(line); last = line end
+    tick = tick + 1
+    sleep(2)
+  end
 end
 
 ---------------------------------------------------------------- main
@@ -524,16 +585,29 @@ local STEPS = {
   advance  = { teardown, extend },
 }
 
+local function runPhase(name)
+  phase = name
+  say("")
+  say("-- " .. name)
+  preflight(name)
+  for _, step in ipairs(STEPS[name]) do step() end
+  dumpJunk()
+  turtle.select(1)
+  for _, w in ipairs(warnings) do say("WARNING: " .. w) end
+  warnings = {}
+end
+
 local function main()
-  if not STEPS[MODE] then
-    say("usage: quarry build | teardown | extend | advance")
+  local loop = (MODE == "run" or MODE == "wait")
+  if not loop and not STEPS[MODE] then
+    say("usage: quarry [run | wait | build | teardown | extend | advance]")
     return
   end
+  if RISE < 3 then fail("RISE must be at least 3 (hopper + supply pipe need the room)") end
   KINETIC = findKinetic()
   if KINETIC then PICK = (KINETIC == "left") and "right" or "left" end
   say("== quarry " .. MODE .. "  size=" .. SIZE .. " step=" .. STEP .. " rise=" .. RISE)
   say("kinetic: " .. tostring(KINETIC) .. "   digging with: " .. tostring(PICK or "any"))
-  preflight(MODE)
   if CONFIRM then
     say("Turtle must be in the parking spot (1 behind,")
     say("1 above the quarry cell), facing the area.")
@@ -541,16 +615,47 @@ local function main()
     local a = read()
     if not (a and a:lower():sub(1, 1) == "y") then say("cancelled"); return end
   end
-  for _, step in ipairs(STEPS[MODE]) do step() end
-  dumpJunk(false)
-  turtle.select(1)
-  say("")
-  say("DONE (" .. MODE .. "). Turtle is in the parking spot.")
-  for _, w in ipairs(warnings) do say("WARNING: " .. w) end
+
+  if not loop then
+    runPhase(MODE)
+    say("")
+    say("DONE (" .. MODE .. "). Turtle is in the parking spot.")
+    return
+  end
+  if MODE == "run" then runPhase("build") end
+  while true do
+    waitForSupplies()
+    runPhase("advance")
+    runPhase("build")
+  end
 end
 
-local ok, err = pcall(main)
-if not ok then
-  print("")
-  print("STOPPED: " .. tostring(err))
+-- Ctrl+T is not reliable here, so watch the keyboard ourselves: Ctrl+C or Ctrl+Z
+local function watchKeys()
+  local ctrl = false
+  while true do
+    local e, k = os.pullEventRaw()
+    if e == "terminate" then return end
+    if e == "key" then
+      if k == keys.leftCtrl or k == keys.rightCtrl then ctrl = true
+      elseif ctrl and (k == keys.c or k == keys.z) then return end
+    elseif e == "key_up" and (k == keys.leftCtrl or k == keys.rightCtrl) then
+      ctrl = false
+    end
+  end
+end
+
+local result
+parallel.waitForAny(function() result = { pcall(main) } end, watchKeys)
+print("")
+if not result then
+  print("STOPPED by key during '" .. phase .. "', turtle at " .. where())
+  if phase ~= "wait" then
+    print("It was mid-job: put it back in the parking")
+    print("spot (facing the area) before restarting.")
+  else
+    print("Restart with: quarry wait")
+  end
+elseif not result[1] then
+  print("STOPPED: " .. tostring(result[2]))
 end
