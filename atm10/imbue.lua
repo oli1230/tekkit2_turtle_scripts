@@ -35,30 +35,26 @@
 -- You can stack stops at one spot, e.g. "CL","CR" for chambers on both sides.
 -- The turtle returns home by retracing the route backwards.
 --
--- EXAMPLE ONLY - edit this to match your build. Leave out the removed
--- corner chamber by simply not putting a stop there.
+-- Convention: after every turn, the turtle steps forward once to reach
+-- the first chamber of that row. If a chamber is already beside it right
+-- after a turn, delete the "F" just before that row's first "CR".
 local ROUTE = {
-  "F", "R",                 -- leave home and step into the lane
-  "CL", "F",                -- right-hand row ...
-  "CL", "F",
-  "CL", "F",
-  "CL", "F",
-  "CL", "F",
-  "CL", "F",
-  "L",  "F", "F",           -- around the bend (removed corner: no stop)
-  "L",  "F",
-  "CR", "F",                -- left-hand row ...
-  "CR", "F",
-  "CR", "F",
-  "CR", "F",
-  "CR", "F",
-  "CR", "F",
-  "CR",
+  "F", "R",                         -- leave home, face the setup
+
+  "F","CR", "F","CR", "F","CR",     -- row 1: 3 chambers on the right
+
+  "L",                              -- row 2: 6 chambers on the right
+  "F","CR", "F","CR", "F","CR",
+  "F","CR", "F","CR", "F","CR",
+
+  "L", "L",                         -- turn around
+  "F","CR", "F","CR",               -- row 3: last 4 chambers on the right
+  "F","CR", "F","CR",
 }
 
 local INPUT_ITEM     = "minecraft:amethyst_shard"
 local OUTPUT_ITEM    = "ars_nouveau:source_gem"
-local PER_HOPPER     = 64     -- amethyst per hopper
+local PER_HOPPER     = 10     -- amethyst per hopper
 local CYCLE_TIME     = 52     -- seconds between collection laps (50s craft + margin)
 local MAX_EMPTY_LAPS = 2      -- give up after this many laps in a row with no gems
 local FUEL_MATCH     = "charcoal"  -- any item whose id contains this is used as fuel
