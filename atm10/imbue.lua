@@ -1,0 +1,384 @@
+-- imbue.lua  -  Ars Nouveau Source Gem runner for CC:Tweaked turtles
+--
+-- What it does:
+--   1. Waits at home for a redstone signal (your lever, any side).
+--   2. Pulls amethyst from the ProjectE Energy Condenser ABOVE it.
+--   3. Drives the route and drops a stack into each hopper.
+--   4. Every CYCLE_TIME seconds, drives the route again and pulls the
+--      finished Source Gems out of each Imbuement Chamber, then stashes
+--      them in the chest BELOW home.
+--   5. Stops when every amethyst has come back as a gem (or the chambers
+--      stay empty), then waits for the lever to be flipped off and on again.
+--
+-- Usage:
+--   imbue        -> normal operation
+--   imbue test   -> walks the route once, stopping at each chamber, no items
+--
+-- Save as "startup.lua" if you want it to start automatically when the
+-- chunk loads. Keep the area chunkloaded (FTB Chunks) while it runs.
+
+------------------------------------------------------------------------
+-- CONFIG
+------------------------------------------------------------------------
+
+-- The route, starting from home in the direction the turtle normally faces.
+-- Tokens:
+--   "F"  forward one block      "U" up one block      "D" down one block
+--   "L"  turn left              "R" turn right
+--   "CL" chamber on the LEFT    "CR" chamber on the RIGHT
+--   "CF" chamber straight AHEAD
+--
+-- A chamber stop assumes:
+--   * the turtle is level with the Imbuement Chamber, right next to it
+--   * the hopper is directly on top of that chamber
+--   * the block above the turtle is free (it goes up 1 to reach the hopper)
+-- You can stack stops at one spot, e.g. "CL","CR" for chambers on both sides.
+-- The turtle returns home by retracing the route backwards.
+--
+-- EXAMPLE ONLY - edit this to match your build. Leave out the removed
+-- corner chamber by simply not putting a stop there.
+local ROUTE = {
+  "R", "F",                 -- leave home and step into the lane
+  "CL", "F",                -- right-hand row ...
+  "CL", "F",
+  "CL", "F",
+  "CL", "F",
+  "CL", "F",
+  "CL", "F",
+  "L",  "F", "F",           -- around the bend (removed corner: no stop)
+  "L",  "F",
+  "CR", "F",                -- left-hand row ...
+  "CR", "F",
+  "CR", "F",
+  "CR", "F",
+  "CR", "F",
+  "CR", "F",
+  "CR",
+}
+
+local INPUT_ITEM     = "minecraft:amethyst_shard"
+local OUTPUT_ITEM    = "ars_nouveau:source_gem"
+local PER_HOPPER     = 64     -- amethyst per hopper
+local CYCLE_TIME     = 52     -- seconds between collection laps (50s craft + margin)
+local MAX_EMPTY_LAPS = 2      -- give up after this many laps in a row with no gems
+local FUEL_MATCH     = "charcoal"  -- any item whose id contains this is used as fuel
+
+------------------------------------------------------------------------
+-- HELPERS
+------------------------------------------------------------------------
+
+local function log(fmt, ...)
+  print(string.format(fmt, ...))
+end
+
+local function countItem(name)
+  local n = 0
+  for s = 1, 16 do
+    local d = turtle.getItemDetail(s)
+    if d and d.name == name then n = n + d.count end
+  end
+  return n
+end
+
+local function freeSlots()
+  local n = 0
+  for s = 1, 16 do
+    if turtle.getItemCount(s) == 0 then n = n + 1 end
+  end
+  return n
+end
+
+-- Drop up to `count` of `name` using dropFn (turtle.drop / dropDown / dropUp).
+-- Returns how many actually left the turtle.
+local function dropItem(name, count, dropFn)
+  local moved = 0
+  for s = 1, 16 do
+    if moved >= count then break end
+    local d = turtle.getItemDetail(s)
+    if d and d.name == name then
+      turtle.select(s)
+      local before = turtle.getItemCount(s)
+      dropFn(math.min(count - moved, before))
+      moved = moved + (before - turtle.getItemCount(s))
+    end
+  end
+  turtle.select(1)
+  return moved
+end
+
+------------------------------------------------------------------------
+-- FUEL
+------------------------------------------------------------------------
+
+local function refuelOnce()
+  for s = 1, 16 do
+    local d = turtle.getItemDetail(s)
+    if d and d.name:find(FUEL_MATCH) then
+      turtle.select(s)
+      if turtle.refuel(1) then
+        turtle.select(1)
+        return true
+      end
+    end
+  end
+  turtle.select(1)
+  return false
+end
+
+-- Make sure we have at least `needed` fuel before leaving home.
+-- If we run out of charcoal, wait for the player to add more.
+local function ensureFuel(needed)
+  if turtle.getFuelLevel() == "unlimited" then return end
+  if needed > turtle.getFuelLimit() then
+    error("Route needs more fuel than this turtle can hold!")
+  end
+  while turtle.getFuelLevel() < needed do
+    if not refuelOnce() then
+      log("Out of fuel! Need %d, have %d.", needed, turtle.getFuelLevel())
+      log("Put charcoal blocks in my inventory...")
+      os.pullEvent("turtle_inventory")
+    end
+  end
+end
+
+------------------------------------------------------------------------
+-- MOVEMENT (never digs - it won't break your build)
+------------------------------------------------------------------------
+
+local function move(fn, attackFn, what)
+  local warned = false
+  while not fn() do
+    if turtle.getFuelLevel() ~= "unlimited" and turtle.getFuelLevel() == 0 then
+      if not refuelOnce() then
+        log("Stranded with no fuel. Add charcoal blocks.")
+        os.pullEvent("turtle_inventory")
+      end
+    else
+      if attackFn then attackFn() end   -- hit any mob in the way
+      if not warned then
+        log("Blocked moving %s, retrying...", what)
+        warned = true
+      end
+      sleep(0.5)
+    end
+  end
+end
+
+local function forward() move(turtle.forward, turtle.attack, "forward") end
+local function back()    move(turtle.back, nil, "back") end
+local function up()      move(turtle.up, turtle.attackUp, "up") end
+local function down()    move(turtle.down, turtle.attackDown, "down") end
+
+local function face(side)
+  if side == "L" then turtle.turnLeft() elseif side == "R" then turtle.turnRight() end
+end
+
+local function unface(side)
+  if side == "L" then turtle.turnRight() elseif side == "R" then turtle.turnLeft() end
+end
+
+------------------------------------------------------------------------
+-- ROUTE INFO
+------------------------------------------------------------------------
+
+local function routeStats()
+  local moves, stops = 0, 0
+  for _, t in ipairs(ROUTE) do
+    if t == "F" or t == "U" or t == "D" then moves = moves + 1
+    elseif t:sub(1, 1) == "C" then stops = stops + 1 end
+  end
+  return moves, stops
+end
+
+local MOVES, STOPS = routeStats()
+
+------------------------------------------------------------------------
+-- CHAMBER ACTIONS
+------------------------------------------------------------------------
+
+-- Turtle is facing the chamber. Go up one, drop a stack into the hopper.
+local function fillHopper()
+  up()
+  local placed = dropItem(INPUT_ITEM, PER_HOPPER, turtle.drop)
+  down()
+  return placed
+end
+
+-- Turtle is facing the chamber. Take the gem if it's finished.
+local function collectGem()
+  -- Peek first, so we never pull out amethyst that is still processing.
+  local inv = peripheral.wrap("front")
+  if inv and inv.list then
+    local ok, items = pcall(inv.list)
+    if ok and items then
+      local ready = false
+      for _, it in pairs(items) do
+        if it.name == OUTPUT_ITEM then ready = true end
+      end
+      if not ready then return 0 end
+    end
+  end
+
+  local gemsBefore = countItem(OUTPUT_ITEM)
+  local inBefore   = countItem(INPUT_ITEM)
+  turtle.suck()
+
+  -- Safety net: if we grabbed unfinished amethyst, put it back.
+  local grabbed = countItem(INPUT_ITEM) - inBefore
+  if grabbed > 0 then dropItem(INPUT_ITEM, grabbed, turtle.drop) end
+
+  return countItem(OUTPUT_ITEM) - gemsBefore
+end
+
+------------------------------------------------------------------------
+-- ONE LAP: out along the route, then back home
+-- mode = "fill" | "collect" | "test"
+-- returns: amount (placed or collected), clock time when outbound finished
+------------------------------------------------------------------------
+
+local function runLap(mode)
+  local history, amount, stopNo = {}, 0, 0
+
+  for _, t in ipairs(ROUTE) do
+    if t == "F" then forward(); history[#history + 1] = "F"
+    elseif t == "U" then up(); history[#history + 1] = "U"
+    elseif t == "D" then down(); history[#history + 1] = "D"
+    elseif t == "L" then turtle.turnLeft(); history[#history + 1] = "L"
+    elseif t == "R" then turtle.turnRight(); history[#history + 1] = "R"
+    elseif t:sub(1, 1) == "C" then
+      stopNo = stopNo + 1
+      local side = t:sub(2, 2)
+      face(side)
+      if mode == "fill" then
+        amount = amount + fillHopper()
+      elseif mode == "collect" then
+        amount = amount + collectGem()
+      else
+        log("Stop %d of %d", stopNo, STOPS)
+        sleep(0.5)
+      end
+      unface(side)
+    else
+      error("Unknown route token: " .. tostring(t))
+    end
+  end
+
+  local outboundDone = os.clock()
+
+  -- Retrace the route backwards to get home, ending in the original facing.
+  for i = #history, 1, -1 do
+    local m = history[i]
+    if m == "F" then back()
+    elseif m == "U" then down()
+    elseif m == "D" then up()
+    elseif m == "L" then turtle.turnRight()
+    elseif m == "R" then turtle.turnLeft() end
+  end
+
+  return amount, outboundDone
+end
+
+------------------------------------------------------------------------
+-- HOME ACTIONS
+------------------------------------------------------------------------
+
+local function stashGems()
+  local n = countItem(OUTPUT_ITEM)
+  if n == 0 then return end
+  local moved = dropItem(OUTPUT_ITEM, n, turtle.dropDown)
+  if moved < n then
+    log("Chest below is full! %d gems still in turtle.", n - moved)
+  end
+end
+
+local function loadAmethyst(needed)
+  while countItem(INPUT_ITEM) < needed and freeSlots() > 1 do  -- keep a slot spare
+    local want = math.min(64, needed - countItem(INPUT_ITEM))
+    if not turtle.suckUp(want) then break end
+  end
+  return countItem(INPUT_ITEM)
+end
+
+local function anySignal()
+  for _, s in ipairs(redstone.getSides()) do
+    if redstone.getInput(s) then return true end
+  end
+  return false
+end
+
+------------------------------------------------------------------------
+-- JOBS
+------------------------------------------------------------------------
+
+local function runJob()
+  local needed = STOPS * PER_HOPPER
+  local have = loadAmethyst(needed)
+  if have == 0 then
+    log("No amethyst in the condenser. Skipping.")
+    return
+  end
+  if have < needed then
+    log("Only got %d/%d amethyst, filling what I can.", have, needed)
+  end
+
+  -- Fill lap: every move twice (there and back) + up/down at each stop.
+  ensureFuel(MOVES * 2 + STOPS * 2)
+  log("Filling %d hoppers...", STOPS)
+  local placed, fillDone = runLap("fill")
+  log("Placed %d amethyst.", placed)
+  if placed == 0 then return end
+
+  -- Collection laps, every CYCLE_TIME seconds from the end of the fill.
+  local collected, emptyLaps, lap = 0, 0, 0
+  while collected < placed and emptyLaps < MAX_EMPTY_LAPS do
+    lap = lap + 1
+    local startAt = fillDone + lap * CYCLE_TIME
+    local wait = startAt - os.clock()
+    if wait > 0 then sleep(wait) end
+
+    ensureFuel(MOVES * 2)
+    local lapStart = os.clock()
+    local got = runLap("collect")
+    stashGems()
+
+    collected = collected + got
+    if got == 0 then emptyLaps = emptyLaps + 1 else emptyLaps = 0 end
+    log("Lap %d: +%d gems (%d/%d)", lap, got, collected, placed)
+
+    if os.clock() - lapStart > CYCLE_TIME then
+      log("Warning: lap took longer than CYCLE_TIME. Raise CYCLE_TIME.")
+    end
+  end
+
+  local leftover = countItem(INPUT_ITEM)
+  if leftover > 0 then
+    log("%d amethyst left in turtle (will be used next run).", leftover)
+  end
+  log("Done! %d Source Gems stashed.", collected)
+end
+
+------------------------------------------------------------------------
+-- MAIN
+------------------------------------------------------------------------
+
+local args = { ... }
+log("Route: %d moves, %d chambers.", MOVES, STOPS)
+
+if args[1] == "test" then
+  ensureFuel(MOVES * 2)
+  runLap("test")
+  log("Test lap finished. Am I back home facing the right way?")
+  return
+end
+
+while true do
+  log("Waiting for lever...")
+  while not anySignal() do os.pullEvent("redstone") end
+
+  runJob()
+
+  if anySignal() then
+    log("Flip the lever off to arm for the next run.")
+    while anySignal() do os.pullEvent("redstone") end
+  end
+end
