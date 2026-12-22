@@ -7,8 +7,9 @@
 --   4. Every CYCLE_TIME seconds, drives the route again and pulls the
 --      finished Source Gems out of each Imbuement Chamber, then stashes
 --      them in the chest BELOW home.
---   5. Stops when every amethyst has come back as a gem (or the chambers
---      stay empty), then waits for the lever to be flipped off and on again.
+--   5. Works out how many laps are needed (one gem per chamber per lap),
+--      stops after that many, then waits for the lever to be flipped off
+--      and on again.
 --
 -- Usage:
 --   imbue        -> normal operation
@@ -59,7 +60,6 @@ local INPUT_ITEM     = "minecraft:amethyst_shard"
 local OUTPUT_ITEM    = "ars_nouveau:source_gem"
 local PER_HOPPER     = 10     -- amethyst per hopper
 local CYCLE_TIME     = 52     -- seconds between collection laps (50s craft + margin)
-local MAX_EMPTY_LAPS = 2      -- give up after this many laps in a row with no gems
 local FUEL_MATCH     = "charcoal"  -- any item whose id contains this is used as fuel
 
 ------------------------------------------------------------------------
@@ -232,11 +232,12 @@ end
 ------------------------------------------------------------------------
 -- ONE LAP: out along the route, then back home
 -- mode = "fill" | "collect" | "test"
--- returns: amount (placed or collected), clock time when outbound finished
+-- returns: amount (placed or collected), clock time when outbound finished,
+--          and (fill mode) the most amethyst put into any single hopper
 ------------------------------------------------------------------------
 
 local function runLap(mode)
-  local history, amount, stopNo = {}, 0, 0
+  local history, amount, stopNo, maxPer = {}, 0, 0, 0
 
   for _, t in ipairs(ROUTE) do
     if t == "F" then forward(); history[#history + 1] = "F"
@@ -249,7 +250,9 @@ local function runLap(mode)
       local side = t:sub(2, 2)
       face(side)
       if mode == "fill" then
-        amount = amount + fillHopper()
+        local n = fillHopper()
+        amount = amount + n
+        if n > maxPer then maxPer = n end
       elseif mode == "collect" then
         amount = amount + collectGem()
       else
@@ -274,7 +277,7 @@ local function runLap(mode)
     elseif m == "R" then turtle.turnLeft() end
   end
 
-  return amount, outboundDone
+  return amount, outboundDone, maxPer
 end
 
 ------------------------------------------------------------------------
@@ -323,13 +326,21 @@ local function runJob()
   -- Fill lap: every move twice (there and back) + up/down at each stop.
   ensureFuel(MOVES * 2 + STOPS * 2)
   log("Filling %d hoppers...", STOPS)
-  local placed, fillDone = runLap("fill")
-  log("Placed %d amethyst.", placed)
+  local placed, fillDone, maxPer = runLap("fill")
   if placed == 0 then return end
 
-  -- Collection laps, every CYCLE_TIME seconds from the end of the fill.
-  local collected, emptyLaps, lap = 0, 0, 0
-  while collected < placed and emptyLaps < MAX_EMPTY_LAPS do
+  -- Each chamber makes one gem per lap, so the fullest hopper decides
+  -- how many laps we need. One extra cleanup lap runs only if gems
+  -- were missed (e.g. a chamber was slow).
+  local lapsNeeded = maxPer
+  log("Placed %d amethyst. %d collection laps needed.", placed, lapsNeeded)
+
+  local collected, lap = 0, 0
+  while lap < lapsNeeded + 1 do
+    if lap == lapsNeeded then
+      if collected >= placed then break end
+      log("Missing %d gems, doing one cleanup lap.", placed - collected)
+    end
     lap = lap + 1
     local startAt = fillDone + lap * CYCLE_TIME
     local wait = startAt - os.clock()
@@ -341,8 +352,7 @@ local function runJob()
     stashGems()
 
     collected = collected + got
-    if got == 0 then emptyLaps = emptyLaps + 1 else emptyLaps = 0 end
-    log("Lap %d: +%d gems (%d/%d)", lap, got, collected, placed)
+    log("Lap %d/%d: +%d gems (%d/%d)", lap, lapsNeeded, got, collected, placed)
 
     if os.clock() - lapStart > CYCLE_TIME then
       log("Warning: lap took longer than CYCLE_TIME. Raise CYCLE_TIME.")
