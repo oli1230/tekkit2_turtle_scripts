@@ -38,7 +38,7 @@
 -- EXAMPLE ONLY - edit this to match your build. Leave out the removed
 -- corner chamber by simply not putting a stop there.
 local ROUTE = {
-  "R", "F",                 -- leave home and step into the lane
+  "F", "R",                 -- leave home and step into the lane
   "CL", "F",                -- right-hand row ...
   "CL", "F",
   "CL", "F",
