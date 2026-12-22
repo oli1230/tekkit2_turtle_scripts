@@ -47,8 +47,9 @@ local ROUTE = {
   "F","CR", "F","CR", "F","CR",     -- row 1: 3 chambers on the right
 
   "L",                              -- row 2: 6 chambers on the right
-  "F","CR", "F","CR", "F","CR",
-  "F","CR", "F","CR", "F","CR",
+  "CR", "F","CR", "F","CR",         -- (first one is beside it right after
+  "F","CR", "F","CR", "F","CR",     --  the turn, so no step first)
+  "F",                              -- one more step before turning around
 
   "L", "F", "L",                    -- turn around, shifting one block
                                     -- across the 2-wide lane
