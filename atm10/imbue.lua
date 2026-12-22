@@ -39,6 +39,8 @@
 -- the first chamber of that row. If a chamber is already beside it right
 -- after a turn, delete the "F" just before that row's first "CR".
 local ROUTE = {
+  "L", "L",                         -- turtle's front faces away from the
+                                    -- setup, so turn around first
   "F", "R",                         -- leave home, face the setup
 
   "F","CR", "F","CR", "F","CR",     -- row 1: 3 chambers on the right
@@ -47,7 +49,8 @@ local ROUTE = {
   "F","CR", "F","CR", "F","CR",
   "F","CR", "F","CR", "F","CR",
 
-  "L", "L",                         -- turn around
+  "L", "F", "L",                    -- turn around, shifting one block
+                                    -- across the 2-wide lane
   "F","CR", "F","CR",               -- row 3: last 4 chambers on the right
   "F","CR", "F","CR",
 }
